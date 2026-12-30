@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phân loại & Tách file Excel Visa</title>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --accent: #38bdf8; --text: #f8fafc; --muted: #94a3b8; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 32px 16px; }
+    .wrap { max-width: 860px; margin: 0 auto; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    p.sub { margin: 0 0 24px; color: var(--muted); }
+    .drop {
+      border: 2px dashed #475569; border-radius: 14px; padding: 36px;
+      text-align: center; background: var(--card); cursor: pointer; transition: .2s;
+    }
+    .drop.drag { border-color: var(--accent); background: #172554; }
+    .btn {
+      background: var(--accent); color: #0f172a; border: none; border-radius: 8px;
+      padding: 8px 14px; font-weight: 600; cursor: pointer;
+    }
+    .btn.all { padding: 11px 18px; font-size: 15px; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; margin: 20px 0 12px; gap: 12px; flex-wrap: wrap; }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 12px; overflow: hidden; }
+    th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid #334155; }
+    th { color: var(--muted); font-size: 13px; text-transform: uppercase; }
+    .empty { color: var(--muted); text-align: center; padding: 24px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Phân loại & Tách file Excel</h1>
+    <p class="sub">Lọc theo cột M (1工/2工/3工) và hiệu ngày (J - I = 14 → 15D, 29 → 30D)</p>
+
+    <div id="drop" class="drop">
+      <p>Kéo thả file <strong>.xlsx</strong> vào đây hoặc bấm chọn file</p>
+      <input id="fileInput" type="file" accept=".xlsx,.xls" hidden />
+    </div>
+
+    <div id="panel" style="display:none;">
+      <div class="toolbar">
+        <div id="summary"></div>
+        <button id="downloadAll" class="btn all">Tải tất cả (.xlsx)</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Nhóm</th>
+            <th>Số khách</th>
+            <th>Tên file xuất</th>
+            <th>Thao tác</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const GROUPS = [
+      { m: '1工', diff: 14, dLabel: '15D', cv: 'CV1' },
+      { m: '1工', diff: 29, dLabel: '30D', cv: 'CV1' },
+      { m: '2工', diff: 14, dLabel: '15D', cv: 'CV2' },
+      { m: '2工', diff: 29, dLabel: '30D', cv: 'CV2' },
+      { m: '3工', diff: 14, dLabel: '15D', cv: 'CV3' },
+      { m: '3工', diff: 29, dLabel: '30D', cv: 'CV3' },
+    ];
+
+    let headers = [];
+    let generatedFiles = [];
+
+    const drop = document.getElementById('drop');
+    const fileInput = document.getElementById('fileInput');
+
+    drop.addEventListener('click', () => fileInput.click());
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('drag'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+    drop.addEventListener('drop', e => {
+      e.preventDefault();
+      drop.classList.remove('drag');
+      if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+    });
+    fileInput.addEventListener('change', e => {
+      if (e.target.files[0]) handleFile(e.target.files[0]);
+    });
+
+    function parseDMY(val) {
+      if (val instanceof Date && !isNaN(val)) return val;
+      if (typeof val === 'number') {
+        const d = XLSX.SSF.parse_date_code(val);
+        if (d) return new Date(Date.UTC(d.y, d.m - 1, d.d));
+      }
+      const s = String(val || '').trim();
+      const parts = s.split('/');
+      if (parts.length === 3) {
+        const [dd, mm, yyyy] = parts.map(Number);
+        if (dd && mm && yyyy) return new Date(Date.UTC(yyyy, mm - 1, dd));
+      }
+      return null;
+    }
+
+    function diffDaysUTC(d1, d2) {
+      return Math.round((d2 - d1) / 86400000);
+    }
+
+    async function handleFile(file) {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false });
+
+      headers = aoa[0] || [];
+      const dataRows = aoa.slice(1).filter(r => r && r.some(c => c !== undefined && String(c).trim() !== ''));
+
+      generatedFiles = [];
+      let tk = 0;
+
+      for (const g of GROUPS) {
+        const matched = dataRows.filter(row => {
+          const mVal = String(row[12] || '').trim(); // Cột M (index 12)
+          const dI = parseDMY(row[8]);               // Cột I (index 8)
+          const dJ = parseDMY(row[9]);               // Cột J (index 9)
+          if (!dI || !dJ) return false;
+          return mVal === g.m && diffDaysUTC(dI, dJ) === g.diff;
+        });
+
+        if (matched.length > 0) {
+          tk++;
+          const fileName = `TK${tk} ${matched.length}K ${g.dLabel} ${g.cv}.xlsx`;
+          generatedFiles.push({
+            label: `${g.m} · ${g.dLabel} · ${g.cv}`,
+            count: matched.length,
+            fileName,
+            rows: [headers, ...matched]
+          });
+        }
+      }
+
+      renderTable(dataRows.length);
+    }
+
+    function downloadOne(item) {
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet(item.rows);
+      XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+      XLSX.writeFile(wb, item.fileName);
+    }
+
+    function renderTable(total) {
+      document.getElementById('panel').style.display = 'block';
+      const sumCount = generatedFiles.reduce((a, b) => a + b.count, 0);
+      document.getElementById('summary').innerHTML =
+        `Tổng dòng đọc: <strong>${total}</strong> · Đã khớp: <strong>${sumCount}</strong> · Số file: <strong>${generatedFiles.length}</strong>`;
+
+      const tbody = document.getElementById('rows');
+      tbody.innerHTML = '';
+
+      if (!generatedFiles.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="empty">Không có dòng nào khớp điều kiện.</td></tr>';
+        return;
+      }
+
+      generatedFiles.forEach((item, idx) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${item.label}</td>
+          <td>${item.count}</td>
+          <td>${item.fileName}</td>
+          <td><button class="btn" data-idx="${idx}">Tải</button></td>
+        `;
+        tr.querySelector('button').addEventListener('click', () => downloadOne(item));
+        tbody.appendChild(tr);
+      });
+    }
+
+    document.getElementById('downloadAll').addEventListener('click', async () => {
+      for (const item of generatedFiles) {
+        downloadOne(item);
+        await new Promise(r => setTimeout(r, 250));
+      }
+    });
+  </script>
+</body>
+</html>
